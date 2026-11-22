@@ -1,6 +1,7 @@
 import os
 import secrets
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import database
@@ -121,6 +122,41 @@ class AdminAuthTests(unittest.TestCase):
                 self.assertIn(b"data-loading-submit", response.data)
                 self.assertIn(b"submit-spinner", response.data)
                 self.assertIn("Signing in…".encode(), response.data)
+
+    def test_patient_list_exposes_a_keyboard_accessible_horizontal_scroll_region(self):
+        import app_web
+
+        patient = SimpleNamespace(
+            id=1,
+            patient_id="P-100",
+            first_name="Test",
+            last_name="Patient",
+            date_of_birth="2000-01-01",
+            email="patient@example.test",
+            phone="555-0100",
+        )
+
+        class PatientQuery:
+            def order_by(self, _column):
+                return self
+
+            def all(self):
+                return [patient]
+
+        class PatientSession:
+            def query(self, _model):
+                return PatientQuery()
+
+        with self.client.session_transaction() as browser_session:
+            browser_session["admin_authenticated"] = True
+        with patch.object(app_web, "get_session", return_value=PatientSession()), patch.object(
+            app_web, "close_session"
+        ):
+            response = self.client.get("/patients")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b'role="region" aria-label="Patient records" tabindex="0"', response.data)
+        self.assertIn(b"Swipe sideways to see all patient details", response.data)
 
     def test_mobile_menu_contains_new_public_pages(self):
         response = self.client.get("/")

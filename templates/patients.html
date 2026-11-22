@@ -2,6 +2,44 @@
 
 {% block title %}Patients - Avenara{% endblock %}
 
+{% block extra_css %}
+<style>
+    .patient-table-wrap {
+        width: 100%;
+        border: 1px solid var(--line);
+        border-radius: 14px;
+        background: rgba(255, 255, 255, .018);
+        -webkit-overflow-scrolling: touch;
+        overscroll-behavior-x: contain;
+        scrollbar-color: var(--mint) var(--surface);
+        scrollbar-width: thin;
+        touch-action: pan-x pan-y;
+    }
+    .patient-table-wrap table {
+        width: 100%;
+        min-width: 860px;
+        max-width: none;
+        margin: 0;
+        overflow: visible;
+        border: 0;
+        border-radius: 0;
+    }
+    .patient-table-wrap th, .patient-table-wrap td { white-space: nowrap; }
+    .patient-table-hint { display: none; }
+    @media (max-width: 760px) {
+        .patient-table-hint {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            margin: 0 0 8px;
+            color: var(--muted);
+            font-size: 11px;
+        }
+        .patient-table-hint i { color: var(--mint); }
+    }
+</style>
+{% endblock %}
+
 {% block content %}
 <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 30px;">
     <h1 class="dashboard-section-title">
@@ -14,6 +52,8 @@
 </div>
 
 {% if patients %}
+<p class="patient-table-hint"><i class="fas fa-arrows-left-right" aria-hidden="true"></i> Swipe sideways to see all patient details</p>
+<div class="table-wrap patient-table-wrap" role="region" aria-label="Patient records" tabindex="0">
 <table>
     <thead>
         <tr>
@@ -58,6 +98,7 @@
         {% endfor %}
     </tbody>
 </table>
+</div>
 {% else %}
 <div class="card">
     <div class="empty-state">
