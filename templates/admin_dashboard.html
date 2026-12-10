@@ -2,6 +2,31 @@
 
 {% block title %}Admin Console · Avenara{% endblock %}
 
+{% block extra_css %}
+<style>
+    .admin-tools-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 18px; }
+    .admin-tools-grid > .card { min-width: 0; }
+    .admin-account { border-bottom: 1px solid var(--line); padding: 14px 0; }
+    .admin-account:last-child { border-bottom: 0; }
+    .admin-account-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+    .admin-account-header strong { color: var(--text); overflow-wrap: anywhere; }
+    .admin-account-header span { color: var(--muted); overflow-wrap: anywhere; }
+    .admin-account details { margin-top: 10px; }
+    .admin-account details summary { cursor: pointer; color: var(--mint); font-weight: 600; }
+    .admin-account form { display: grid; gap: 8px; margin-top: 12px; }
+    .admin-account input:not([type="checkbox"]), .admin-account textarea, .newsletter-form input:not([type="checkbox"]), .newsletter-form select, .newsletter-form textarea { width: 100%; }
+    .admin-user-dialog { width: min(460px, calc(100vw - 32px)); max-width: none; border: 1px solid var(--line); border-radius: 16px; padding: 24px; background: var(--surface); color: var(--text); }
+    .admin-user-dialog::backdrop { background: rgb(0 0 0 / 65%); }
+    .admin-user-dialog form { display: grid; gap: 10px; }
+    .admin-user-dialog-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 8px; }
+    .pagination { display: flex; align-items: center; justify-content: flex-end; gap: 12px; margin-top: 12px; }
+    .pagination a { color: var(--mint); }
+    .newsletter-form { display: grid; gap: 12px; }
+    .newsletter-form .form-group { margin: 0; }
+    .admin-disclaimer { color: var(--amber); font-size: 11px; }
+</style>
+{% endblock %}
+
 {% block content %}
 <section class="dashboard-section">
     <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap;">
@@ -55,6 +80,139 @@
             </div>
         </article>
     </div>
+</section>
+
+<section class="admin-tools-grid dashboard-section">
+    <article class="card">
+        <h3><i class="fas fa-users-gear" style="color: var(--mint);"></i> Patient portal accounts</h3>
+        {% if portal_accounts %}
+        <p class="muted-note">Edit an account to set a temporary password. Patients must change it at their next sign-in; share temporary passwords through a secure channel, not email.</p>
+        {% for account in portal_accounts %}
+        <div class="admin-account">
+            <div class="admin-account-header">
+                <div><strong>Patient #{{ account.patient_ref }}</strong> <span>· {{ account.email }}</span></div>
+                <button class="btn" type="button" aria-haspopup="dialog" aria-controls="edit-user-{{ account.patient_ref }}" onclick="document.getElementById('edit-user-{{ account.patient_ref }}').showModal()">
+                    <i class="fas fa-user-pen"></i> Edit user
+                </button>
+            </div>
+            <dialog class="admin-user-dialog" id="edit-user-{{ account.patient_ref }}" aria-modal="true" aria-labelledby="edit-user-title-{{ account.patient_ref }}">
+            <form method="POST" action="{{ url_for('admin_set_portal_password', patient_ref=account.patient_ref) }}">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <h3 id="edit-user-title-{{ account.patient_ref }}">Edit Patient #{{ account.patient_ref }}</h3>
+                <p class="muted-note">Set a temporary password for {{ account.email }}. The patient will need to change it at their next sign-in.</p>
+                <label for="temporary-password-{{ account.patient_ref }}">New temporary password (12+ characters)</label>
+                <input id="temporary-password-{{ account.patient_ref }}" type="password" name="password" minlength="12" maxlength="256" autocomplete="new-password" required>
+                <label for="confirm-password-{{ account.patient_ref }}">Confirm temporary password</label>
+                <input id="confirm-password-{{ account.patient_ref }}" type="password" name="confirm_password" minlength="12" maxlength="256" autocomplete="new-password" required>
+                <div class="admin-user-dialog-actions">
+                    <button class="btn btn-secondary" type="button" onclick="document.getElementById('edit-user-{{ account.patient_ref }}').close()">Cancel</button>
+                    <button class="btn" type="submit"><i class="fas fa-key"></i> Save password</button>
+                </div>
+            </form>
+            </dialog>
+            <details>
+                <summary>Send email to this patient</summary>
+                <form method="POST" action="{{ url_for('admin_email_portal_user', patient_ref=account.patient_ref) }}">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                    <label for="email-subject-{{ account.patient_ref }}">Email subject</label>
+                    <input id="email-subject-{{ account.patient_ref }}" name="subject" maxlength="200" required>
+                    <label for="email-body-{{ account.patient_ref }}">Message</label>
+                    <textarea id="email-body-{{ account.patient_ref }}" name="body" rows="4" maxlength="10000" required></textarea>
+                    <label><input type="checkbox" name="confirm_generic" required> I confirm this message contains no personal health information.</label>
+                    <button class="btn" type="submit" {% if not email_configured %}disabled{% endif %}><i class="fas fa-envelope"></i> Send email</button>
+                </form>
+            </details>
+        </div>
+        {% endfor %}
+        {% if portal_accounts_page_count > 1 %}
+        <div class="pagination" aria-label="Patient account pages">
+            {% if portal_accounts_page > 1 %}<a href="{{ url_for('admin_dashboard', users_page=portal_accounts_page - 1) }}">Previous</a>{% endif %}
+            <span>Page {{ portal_accounts_page }} of {{ portal_accounts_page_count }}</span>
+            {% if portal_accounts_page < portal_accounts_page_count %}<a href="{{ url_for('admin_dashboard', users_page=portal_accounts_page + 1) }}">Next</a>{% endif %}
+        </div>
+        {% endif %}
+        {% else %}
+        <p style="color: var(--muted);">No patient portal accounts are available.</p>
+        {% endif %}
+        {% if not email_configured %}<p class="admin-disclaimer">Configure SMTP settings to send email.</p>{% endif %}
+    </article>
+
+    <article class="card">
+        <h3><i class="fas fa-paper-plane" style="color: var(--violet);"></i> Schedule a patient newsletter</h3>
+        <p class="muted-note">Campaign emails go to patient accounts subscribed to email. In-app announcements are available to all portal accounts. Keep content general; never include individual health information.</p>
+        {% if email_configured %}
+        <form class="newsletter-form" method="POST" action="{{ url_for('admin_create_newsletter') }}" data-newsletter-schedule>
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="schedule_timezone" value="UTC">
+            <div class="form-group">
+                <label for="newsletter-subject">Subject</label>
+                <input id="newsletter-subject" name="subject" maxlength="200" required>
+            </div>
+            <div class="form-group">
+                <label for="newsletter-body">Newsletter content</label>
+                <textarea id="newsletter-body" name="body" rows="6" maxlength="10000" required></textarea>
+            </div>
+            <div class="form-group">
+                <label for="schedule-type">Schedule</label>
+                <select id="schedule-type" name="schedule_type" required>
+                    <option value="once">One-time campaign</option>
+                    <option value="weekly">Repeat weekly</option>
+                    <option value="monthly">Repeat monthly</option>
+                </select>
+            </div>
+            <div class="form-group">
+                <label for="newsletter-send-at">One-time send date and time</label>
+                <input id="newsletter-send-at" type="datetime-local" name="send_at">
+                <small>Used only for one-time campaigns. Times use your browser's timezone.</small>
+            </div>
+            <div class="form-group">
+                <label for="newsletter-schedule-day">Recurring day</label>
+                <input id="newsletter-schedule-day" type="number" name="schedule_day" min="0" max="28" value="1">
+                <small>Weekly: 0 = Monday through 6 = Sunday. Monthly: day 1 through 28.</small>
+            </div>
+            <div class="form-group">
+                <label for="newsletter-schedule-time">Recurring send time</label>
+                <input id="newsletter-schedule-time" type="time" name="schedule_time" value="09:00">
+                <small>Used only for weekly and monthly campaigns; times use your browser's timezone.</small>
+            </div>
+            <label><input type="checkbox" name="confirm_generic" required> I confirm this newsletter contains no personal health information.</label>
+            <button class="btn" type="submit"><i class="fas fa-calendar-check"></i> Schedule newsletter</button>
+        </form>
+        {% else %}
+        <p class="admin-disclaimer">Configure SMTP settings before scheduling email newsletters.</p>
+        {% endif %}
+    </article>
+</section>
+
+<section class="card dashboard-section">
+    <h3><i class="fas fa-calendar-days" style="color: var(--cyan);"></i> Newsletter schedule</h3>
+    {% if campaigns %}
+    <div class="table-wrap">
+        <table>
+            <thead><tr><th>Subject</th><th>Schedule</th><th>Next/last send (UTC)</th><th>Status</th><th>Action</th></tr></thead>
+            <tbody>
+                {% for campaign in campaigns %}
+                <tr>
+                    <td>{{ campaign.subject }}</td>
+                    <td>{{ campaign.schedule_type|title }}</td>
+                    <td>{{ campaign.next_send_at if campaign.status == 'scheduled' else campaign.sent_at or '—' }}</td>
+                    <td><span class="badge">{{ campaign.status|title }}</span></td>
+                    <td>
+                        {% if campaign.status == 'scheduled' %}
+                        <form method="POST" action="{{ url_for('admin_cancel_newsletter', campaign_id=campaign._id|string) }}">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                            <button class="btn btn-sm" type="submit">Cancel</button>
+                        </form>
+                        {% else %}—{% endif %}
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p style="color: var(--muted);">No newsletter campaigns are scheduled.</p>
+    {% endif %}
 </section>
 
 <section class="card">

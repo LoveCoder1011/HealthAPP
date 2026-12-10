@@ -8,14 +8,15 @@ import hashlib
 import os
 import secrets
 import smtplib
-import ssl
-from email.message import EmailMessage
 from flask import Flask, abort, current_app, render_template, request, redirect, url_for, flash, jsonify, session as web_session
 from datetime import datetime, date, timedelta, timezone
 from sqlalchemy import desc
-from pymongo.errors import DuplicateKeyError
+from bson import ObjectId
+from pymongo.errors import DuplicateKeyError, PyMongoError
 from werkzeug.security import check_password_hash, generate_password_hash
 from database import init_database, get_session, close_session, get_database, get_model_types
+from mailer import send_email, smtp_configured
+from newsletter_schedule import local_datetime_to_utc, next_recurring_send
 from models import (
     Patient, BloodParameters, ReproductiveHealth, VitaminLevels,
     MicronutrientLevels, Medication, GeneticData, PatientNeeds,
@@ -34,7 +35,7 @@ app.secret_key = configured_secret
 app.config.update(
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE="Lax",
-    SESSION_COOKIE_SECURE=os.getenv("SESSION_COOKIE_SECURE", "false").lower() == "true",
+    SESSION_COOKIE_SECURE=os.getenv("SESSION_COOKIE_SECURE", "true").strip().lower() != "false",
 )
 
 # Verify the configured MongoDB instance before accepting requests.
@@ -44,6 +45,15 @@ init_database()
 @app.before_request
 def require_admin_login():
     endpoint = request.endpoint or ""
+    portal_patient_id = web_session.get("portal_patient_id")
+    if portal_patient_id and endpoint not in {"portal_change_password", "portal_logout", "static"}:
+        account = get_database()["portal_users"].find_one(
+            {"patient_ref": portal_patient_id},
+            {"must_change_password": 1},
+        )
+        if account and account.get("must_change_password"):
+            return redirect(url_for("portal_change_password"))
+
     public_endpoints = {
         "index", "admin_login", "portal_login", "portal_register",
         "portal_verify", "portal_logout", "about", "how_it_works",
@@ -65,12 +75,18 @@ def require_admin_login():
             return redirect(url_for("dashboard"))
         return None
     if web_session.get("portal_patient_id"):
-        if endpoint in {"portal_dashboard", "portal_logout"}:
+        if endpoint in {"portal_dashboard", "portal_change_password", "update_portal_newsletter_preference", "portal_logout"}:
             return None
         return redirect(url_for("portal_dashboard"))
     if endpoint.startswith("portal_"):
         return redirect(url_for("portal_login"))
     return redirect(url_for("admin_login", next=request.full_path))
+
+
+@app.before_request
+def protect_state_changes():
+    if request.method in {"POST", "PUT", "PATCH", "DELETE"} and not valid_csrf_token():
+        abort(400, description="Invalid form token. Reload the page and try again.")
 
 
 @app.after_request
@@ -99,41 +115,23 @@ def valid_csrf_token():
     return bool(expected) and secure_compare(expected, provided)
 
 
-def smtp_configured():
-    configured = all(os.getenv(key, "").strip() for key in (
-        "SMTP_HOST", "SMTP_USERNAME", "SMTP_PASSWORD", "SMTP_FROM",
-    )) and (
-        os.getenv("SMTP_PASSWORD") != "your-brevo-smtp-key"
-        and os.getenv("SMTP_USE_TLS", "true").lower() == "true"
-    )
-    try:
-        port = int(os.getenv("SMTP_PORT", "587"))
-    except ValueError:
-        return False
-    return configured and 1 <= port <= 65535
-
-
 def send_portal_verification(email, code):
-    message = EmailMessage()
-    message["Subject"] = "Your Avenara verification code"
-    message["From"] = os.environ["SMTP_FROM"]
-    message["To"] = email
-    message.set_content(
+    send_email(
+        email,
+        "Your Avenara verification code",
         f"Your verification code is {code}. It expires in 10 minutes. "
-        "If you did not request this, you can ignore this message."
+        "If you did not request this, you can ignore this message.",
     )
-    host = os.environ["SMTP_HOST"]
-    port = int(os.getenv("SMTP_PORT", "587"))
-    with smtplib.SMTP(host, port, timeout=15) as smtp:
-        smtp.starttls(context=ssl.create_default_context())
-        smtp.login(os.environ["SMTP_USERNAME"], os.environ["SMTP_PASSWORD"])
-        smtp.send_message(message)
 
 
 @app.context_processor
 def inject_today():
     """Make today's date available to all templates"""
-    return dict(today=date.today(), csrf_token=web_session.get("csrf_token"))
+    csrf_token = web_session.get("csrf_token")
+    if not csrf_token:
+        csrf_token = secrets.token_urlsafe(32)
+        web_session["csrf_token"] = csrf_token
+    return dict(today=date.today(), csrf_token=csrf_token)
 
 
 @app.route("/health")
@@ -152,8 +150,6 @@ def admin_login():
         password = os.getenv("ADMIN_PASSWORD", "")
         if not admin_credentials_configured():
             abort(503, description="Set ADMIN_USERNAME and ADMIN_PASSWORD in the environment.")
-        if not valid_csrf_token():
-            abort(400, description="Invalid form token. Reload the page and try again.")
         submitted_username = request.form.get("username", "")
         submitted_password = request.form.get("password", "")
         username_matches = secure_compare(submitted_username, username)
@@ -177,7 +173,7 @@ def admin_login():
     )
 
 
-@app.route("/admin/logout")
+@app.route("/admin/logout", methods=["POST"])
 def admin_logout():
     web_session.clear()
     return redirect(url_for("admin_login"))
@@ -192,23 +188,213 @@ def admin_dashboard():
         for name in collection_names
     ]
     events = list(database["admin_events"].find({}, {"_id": 0}).sort("created_at", -1).limit(8))
+    portal_account_count = database["portal_users"].count_documents({})
+    portal_accounts_page = max(1, request.args.get("users_page", 1, type=int) or 1)
+    page_size = 50
+    page_count = max(1, (portal_account_count + page_size - 1) // page_size)
+    portal_accounts_page = min(portal_accounts_page, page_count)
+    portal_accounts_cursor = database["portal_users"].find(
+        {},
+        {"patient_ref": 1, "email": 1, "created_at": 1},
+    ).sort("email", 1)
+    if portal_accounts_page > 1:
+        portal_accounts_cursor = portal_accounts_cursor.skip((portal_accounts_page - 1) * page_size)
+    portal_accounts = list(portal_accounts_cursor.limit(page_size))
+    campaigns = list(database["newsletter_campaigns"].find(
+        {},
+        {"subject": 1, "schedule_type": 1, "next_send_at": 1, "sent_at": 1, "status": 1, "created_at": 1},
+    ).sort("created_at", -1).limit(25))
     return render_template(
         "admin_dashboard.html",
         collections=collections,
         total_documents=sum(item["count"] for item in collections),
-        portal_users=database["portal_users"].count_documents({}),
+        portal_users=portal_account_count,
         admin_events_count=database["admin_events"].count_documents({}),
         database_name=database.name,
         events=events,
+        portal_accounts=portal_accounts,
+        portal_accounts_page=portal_accounts_page,
+        portal_accounts_page_count=page_count,
+        campaigns=campaigns,
+        email_configured=smtp_configured(),
     )
+
+
+@app.route("/admin/portal-users/<int:patient_ref>/password", methods=["POST"])
+def admin_set_portal_password(patient_ref):
+    password = request.form.get("password", "")
+    confirm_password = request.form.get("confirm_password", "")
+    if len(password) < 12 or len(password) > 256:
+        flash("Use a temporary password between 12 and 256 characters.", "error")
+        return redirect(url_for("admin_dashboard"))
+    if password != confirm_password:
+        flash("The temporary passwords do not match.", "error")
+        return redirect(url_for("admin_dashboard"))
+
+    database = get_database()
+    result = database["portal_users"].update_one(
+        {"patient_ref": patient_ref},
+        {"$set": {
+            "password_hash": generate_password_hash(password),
+            "must_change_password": True,
+            "password_changed_at": datetime.now(timezone.utc).replace(tzinfo=None),
+        }},
+    )
+    if not result.matched_count:
+        abort(404)
+    database["admin_events"].insert_one({
+        "event": "patient_portal_password_reset",
+        "patient_ref": patient_ref,
+        "created_at": datetime.now(timezone.utc).replace(tzinfo=None),
+    })
+    flash("Temporary password saved. The patient must change it at their next sign-in.", "success")
+    return redirect(url_for("admin_dashboard"))
+
+
+@app.route("/admin/portal-users/<int:patient_ref>/email", methods=["POST"])
+def admin_email_portal_user(patient_ref):
+    subject = request.form.get("subject", "").strip()
+    body = request.form.get("body", "").strip()
+    if not subject or len(subject) > 200 or "\r" in subject or "\n" in subject:
+        flash("Enter an email subject of 1 to 200 characters on a single line.", "error")
+        return redirect(url_for("admin_dashboard"))
+    if not body or len(body) > 10000:
+        flash("Enter an email message of 1 to 10,000 characters.", "error")
+        return redirect(url_for("admin_dashboard"))
+    if request.form.get("confirm_generic") != "on":
+        flash("Confirm that the message contains no personal health information.", "error")
+        return redirect(url_for("admin_dashboard"))
+    if not smtp_configured():
+        abort(503, description="Email delivery is not configured.")
+
+    account = get_database()["portal_users"].find_one({"patient_ref": patient_ref})
+    if not account or not isinstance(account.get("email"), str) or not account["email"].strip():
+        abort(404)
+    try:
+        send_email(account["email"].strip(), subject, body)
+    except (OSError, RuntimeError, smtplib.SMTPException, ValueError) as error:
+        current_app.logger.error(
+            "Admin email could not be sent to patient_ref=%s error_type=%s",
+            patient_ref,
+            type(error).__name__,
+        )
+        abort(503, description="Email delivery is temporarily unavailable.")
+
+    get_database()["admin_events"].insert_one({
+        "event": "admin_patient_email_sent",
+        "patient_ref": patient_ref,
+        "created_at": datetime.now(timezone.utc).replace(tzinfo=None),
+    })
+    flash("Email sent to the patient portal email address on file.", "success")
+    return redirect(url_for("admin_dashboard"))
+
+
+def _newsletter_schedule_from_form():
+    schedule_type = request.form.get("schedule_type", "")
+    schedule_timezone = request.form.get("schedule_timezone", "UTC").strip()
+    if len(schedule_timezone) > 64:
+        raise ValueError("Choose a valid timezone.")
+
+    if schedule_type == "once":
+        local_send_at = datetime.fromisoformat(request.form.get("send_at", ""))
+        if local_send_at.tzinfo is not None:
+            raise ValueError("Enter a local date and time for the scheduled send.")
+        next_send_at = local_datetime_to_utc(local_send_at, schedule_timezone)
+        if next_send_at <= datetime.now(timezone.utc).replace(tzinfo=None):
+            raise ValueError("Choose a future date and time.")
+        return {
+            "schedule_type": "once",
+            "schedule_timezone": schedule_timezone,
+            "schedule_day": None,
+            "schedule_time": None,
+            "next_send_at": next_send_at,
+        }
+
+    if schedule_type not in {"weekly", "monthly"}:
+        raise ValueError("Choose a valid campaign schedule.")
+    schedule_day = int(request.form.get("schedule_day", ""))
+    schedule_time = request.form.get("schedule_time", "")
+    next_send_at = next_recurring_send(
+        schedule_type,
+        schedule_timezone,
+        schedule_day,
+        schedule_time,
+        datetime.now(timezone.utc),
+    )
+    return {
+        "schedule_type": schedule_type,
+        "schedule_timezone": schedule_timezone,
+        "schedule_day": schedule_day,
+        "schedule_time": schedule_time,
+        "next_send_at": next_send_at,
+    }
+
+
+@app.route("/admin/newsletters", methods=["POST"])
+def admin_create_newsletter():
+    subject = request.form.get("subject", "").strip()
+    body = request.form.get("body", "").strip()
+    if not subject or len(subject) > 200 or "\r" in subject or "\n" in subject:
+        flash("Enter a newsletter subject of 1 to 200 characters on a single line.", "error")
+        return redirect(url_for("admin_dashboard"))
+    if not body or len(body) > 10000:
+        flash("Enter newsletter content of 1 to 10,000 characters.", "error")
+        return redirect(url_for("admin_dashboard"))
+    if request.form.get("confirm_generic") != "on":
+        flash("Confirm that the newsletter contains no personal health information.", "error")
+        return redirect(url_for("admin_dashboard"))
+    if not smtp_configured():
+        abort(503, description="Email delivery is not configured.")
+
+    try:
+        schedule = _newsletter_schedule_from_form()
+    except (ValueError, OverflowError):
+        flash("Enter a valid future send time, schedule, and timezone.", "error")
+        return redirect(url_for("admin_dashboard"))
+
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    database = get_database()
+    result = database["newsletter_campaigns"].insert_one({
+        "subject": subject,
+        "body": body,
+        **schedule,
+        "status": "scheduled",
+        "attempts": 0,
+        "created_at": now,
+        "created_by": web_session.get("admin_username", ""),
+    })
+    database["admin_events"].insert_one({
+        "event": "newsletter_campaign_scheduled",
+        "campaign_ref": str(result.inserted_id),
+        "created_at": now,
+    })
+    flash("Newsletter campaign scheduled.", "success")
+    return redirect(url_for("admin_dashboard"))
+
+
+@app.route("/admin/newsletters/<campaign_id>/cancel", methods=["POST"])
+def admin_cancel_newsletter(campaign_id):
+    if not ObjectId.is_valid(campaign_id):
+        abort(404)
+    result = get_database()["newsletter_campaigns"].update_one(
+        {"_id": ObjectId(campaign_id), "status": "scheduled"},
+        {"$set": {"status": "cancelled"}},
+    )
+    if not result.matched_count:
+        abort(404)
+    get_database()["admin_events"].insert_one({
+        "event": "newsletter_campaign_cancelled",
+        "campaign_ref": campaign_id,
+        "created_at": datetime.now(timezone.utc).replace(tzinfo=None),
+    })
+    flash("Newsletter campaign cancelled.", "success")
+    return redirect(url_for("admin_dashboard"))
 
 
 @app.route("/portal/login", methods=["GET", "POST"])
 @app.route("/login", methods=["GET", "POST"])
 def portal_login():
     if request.method == "POST":
-        if not valid_csrf_token():
-            abort(400, description="Invalid form token. Reload the page and try again.")
         email = request.form.get("email", "").strip().lower()
         password = request.form.get("password", "")
         account = get_database()["portal_users"].find_one({"email": email}) if len(email) <= 254 else None
@@ -221,6 +407,8 @@ def portal_login():
                 "patient_ref": account["patient_ref"],
                 "created_at": datetime.now(timezone.utc).replace(tzinfo=None),
             })
+            if account.get("must_change_password"):
+                return redirect(url_for("portal_change_password"))
             return redirect(url_for("portal_dashboard"))
         flash("The email or password was not accepted.", "error")
     if not web_session.get("csrf_token"):
@@ -228,11 +416,54 @@ def portal_login():
     return render_template("portal_login.html")
 
 
+@app.route("/portal/change-password", methods=["GET", "POST"])
+def portal_change_password():
+    patient_ref = web_session.get("portal_patient_id")
+    account = get_database()["portal_users"].find_one({"patient_ref": patient_ref}) if patient_ref else None
+    if not account:
+        return redirect(url_for("portal_login"))
+
+    if request.method == "POST":
+        password = request.form.get("password", "")
+        confirm_password = request.form.get("confirm_password", "")
+        if len(password) < 12 or len(password) > 256:
+            flash("Use a password between 12 and 256 characters.", "error")
+        elif password != confirm_password:
+            flash("The passwords do not match.", "error")
+        elif check_password_hash(account["password_hash"], password):
+            flash("Choose a password different from your temporary password.", "error")
+        else:
+            get_database()["portal_users"].update_one(
+                {"patient_ref": patient_ref},
+                {"$set": {
+                    "password_hash": generate_password_hash(password),
+                    "must_change_password": False,
+                    "password_changed_at": datetime.now(timezone.utc).replace(tzinfo=None),
+                }},
+            )
+            flash("Your password has been updated.", "success")
+            return redirect(url_for("portal_dashboard"))
+    return render_template("portal_change_password.html")
+
+
+@app.route("/portal/newsletters", methods=["POST"])
+def update_portal_newsletter_preference():
+    patient_ref = web_session.get("portal_patient_id")
+    if not patient_ref:
+        return redirect(url_for("portal_login"))
+    result = get_database()["portal_users"].update_one(
+        {"patient_ref": patient_ref},
+        {"$set": {"newsletter_consent": request.form.get("newsletter_consent") == "on"}},
+    )
+    if not result.matched_count:
+        abort(404)
+    flash("Your email newsletter preference has been saved.", "success")
+    return redirect(url_for("portal_dashboard"))
+
+
 @app.route("/portal/register", methods=["GET", "POST"])
 def portal_register():
     if request.method == "POST":
-        if not valid_csrf_token():
-            abort(400, description="Invalid form token. Reload the page and try again.")
         if not smtp_configured():
             abort(503, description="Patient email verification is not configured. Contact the administrator.")
 
@@ -241,6 +472,7 @@ def portal_register():
         date_of_birth = request.form.get("date_of_birth", "").strip()
         password = request.form.get("password", "")
         confirm_password = request.form.get("confirm_password", "")
+        newsletter_consent = request.form.get("newsletter_consent") == "on"
         if not email or len(email) > 254 or "@" not in email:
             flash("Enter the email address registered with the clinic.", "error")
             return render_template("portal_register.html", signup_enabled=True)
@@ -295,6 +527,7 @@ def portal_register():
                 "patient_ref": patient.id,
                 "email": email,
                 "password_hash": generate_password_hash(password),
+                "newsletter_consent": newsletter_consent,
                 "code_hash": generate_password_hash(code),
                 "attempts": 0,
                 "created_at": now,
@@ -317,8 +550,6 @@ def portal_register():
 @app.route("/portal/verify", methods=["GET", "POST"])
 def portal_verify():
     if request.method == "POST":
-        if not valid_csrf_token():
-            abort(400, description="Invalid form token. Reload the page and try again.")
         challenge_id = web_session.get("portal_challenge_id")
         collection = get_database()["portal_pending"]
         pending = collection.find_one({"_id": challenge_id}) if challenge_id else None
@@ -342,6 +573,7 @@ def portal_verify():
                 "patient_ref": pending["patient_ref"],
                 "email": pending["email"],
                 "password_hash": pending["password_hash"],
+                "newsletter_consent": pending.get("newsletter_consent", False),
                 "created_at": now,
             })
         except DuplicateKeyError:
@@ -368,9 +600,14 @@ def portal_verify():
 def portal_dashboard():
     patient_id = web_session.get("portal_patient_id")
     account = get_database()["portal_users"].find_one({"patient_ref": patient_id})
+    if not account:
+        web_session.clear()
+        flash("This portal account is no longer available. Contact the clinic.", "error")
+        return redirect(url_for("portal_login"))
+
     session = get_session()
     try:
-        patient = session.query(Patient).filter_by(id=patient_id).first() if account else None
+        patient = session.query(Patient).filter_by(id=patient_id).first()
         if not patient:
             web_session.clear()
             flash("This portal account is no longer available. Contact the clinic.", "error")
@@ -399,6 +636,9 @@ def portal_dashboard():
         needs_records = session.query(PatientNeeds).filter_by(
             patient_id=patient.id
         ).order_by(desc(PatientNeeds.record_date)).limit(3).all()
+        announcements = list(get_database()["portal_announcements"].find(
+            {"patient_ref": patient.id}
+        ).sort("created_at", -1).limit(20))
         return render_template(
             "portal_dashboard.html",
             patient=patient,
@@ -410,12 +650,26 @@ def portal_dashboard():
             genetic_records=genetic_records,
             risk_records=risk_records,
             needs_records=needs_records,
+            announcements=announcements,
+            newsletter_consent=account.get("newsletter_consent", True),
         )
     finally:
         close_session(session)
 
 
-@app.route("/portal/logout")
+@app.route("/portal/announcements/<announcement_id>/dismiss", methods=["POST"])
+def dismiss_portal_announcement(announcement_id):
+    patient_ref = web_session.get("portal_patient_id")
+    if not patient_ref:
+        return redirect(url_for("portal_login"))
+    get_database()["portal_announcements"].update_one(
+        {"_id": announcement_id, "patient_ref": patient_ref},
+        {"$set": {"dismissed_at": datetime.now(timezone.utc).replace(tzinfo=None)}},
+    )
+    return redirect(url_for("portal_dashboard"))
+
+
+@app.route("/portal/logout", methods=["POST"])
 def portal_logout():
     web_session.clear()
     return redirect(url_for("portal_login"))
@@ -605,6 +859,26 @@ def patients():
 def add_patient():
     """Add a new patient"""
     if request.method == 'POST':
+        portal_password = request.form.get('portal_password', '')
+        confirm_portal_password = request.form.get('confirm_portal_password', '')
+        email = request.form.get('email', '').strip()
+        portal_accounts = None
+        if portal_password or confirm_portal_password:
+            if len(portal_password) < 12 or len(portal_password) > 256:
+                flash('Use a temporary portal password between 12 and 256 characters.', 'error')
+                return render_template('patient_form.html', patient=None)
+            if portal_password != confirm_portal_password:
+                flash('The temporary portal passwords do not match.', 'error')
+                return render_template('patient_form.html', patient=None)
+            normalized_email = email.lower()
+            if not normalized_email or len(normalized_email) > 254 or '@' not in normalized_email:
+                flash('Enter a valid email address to create a patient portal account.', 'error')
+                return render_template('patient_form.html', patient=None)
+            portal_accounts = get_database()["portal_users"]
+            if portal_accounts.find_one({"email": normalized_email}):
+                flash('A patient portal account already uses this email address.', 'error')
+                return render_template('patient_form.html', patient=None)
+
         session = get_session()
         try:
             patient_id = request.form.get('patient_id', '').strip()
@@ -626,14 +900,48 @@ def add_patient():
                 first_name=request.form.get('first_name', '').strip(),
                 last_name=request.form.get('last_name', '').strip(),
                 date_of_birth=dob,
-                email=request.form.get('email', '').strip() or None,
+                email=email or None,
                 phone=request.form.get('phone', '').strip() or None,
                 address=request.form.get('address', '').strip() or None
             )
             
             session.add(patient)
             session.commit()
-            flash('Patient added successfully', 'success')
+            if portal_accounts is not None:
+                now = datetime.now(timezone.utc).replace(tzinfo=None)
+                try:
+                    portal_accounts.insert_one({
+                        "patient_ref": patient.id,
+                        "email": email.lower(),
+                        "password_hash": generate_password_hash(portal_password),
+                        "must_change_password": True,
+                        "password_changed_at": now,
+                        "newsletter_consent": False,
+                        "created_at": now,
+                    })
+                except DuplicateKeyError:
+                    flash(
+                        'Patient record was saved, but the portal account could not be created because this email or patient already has an account.',
+                        'error',
+                    )
+                    return redirect(url_for('patients'))
+                except PyMongoError as error:
+                    current_app.logger.error(
+                        "Portal account could not be created for patient_ref=%s error_type=%s",
+                        patient.id,
+                        type(error).__name__,
+                    )
+                    flash(
+                        'Patient record was saved, but the portal account could not be created. Contact an administrator for help.',
+                        'error',
+                    )
+                    return redirect(url_for('patients'))
+                flash(
+                    'Patient and portal account added. Share the temporary password through a secure channel; the patient must change it at first sign-in.',
+                    'success',
+                )
+            else:
+                flash('Patient added successfully', 'success')
             return redirect(url_for('patients'))
         except ValueError:
             flash('Invalid date format. Use YYYY-MM-DD', 'error')

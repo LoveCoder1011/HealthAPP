@@ -167,6 +167,43 @@ class AdminAuthTests(unittest.TestCase):
         self.assertIn(b'href="/how-it-works"', response.data)
         self.assertIn(b"Patient sign in", response.data)
 
+    def test_staff_mutation_form_renders_csrf_token(self):
+        with self.client.session_transaction() as browser_session:
+            browser_session["admin_authenticated"] = True
+
+        response = self.client.get("/patients/add")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertRegex(response.data, rb'name="csrf_token" value="[A-Za-z0-9_-]+"')
+
+    def test_write_requests_without_csrf_tokens_are_rejected(self):
+        with self.client.session_transaction() as browser_session:
+            browser_session["admin_authenticated"] = True
+
+        for path in ("/patients/add", "/patients/1/delete", "/blood/1"):
+            with self.subTest(path=path):
+                response = self.client.post(path)
+                self.assertEqual(response.status_code, 400)
+
+        public_response = self.app.test_client().post("/login")
+        self.assertEqual(public_response.status_code, 400)
+
+    def test_logout_requires_post_and_csrf_token(self):
+        with self.client.session_transaction() as browser_session:
+            browser_session["admin_authenticated"] = True
+            browser_session["csrf_token"] = "test-csrf-token"
+
+        self.assertEqual(self.client.get("/admin/logout").status_code, 405)
+
+        response = self.client.post(
+            "/admin/logout",
+            data={"csrf_token": "test-csrf-token"},
+        )
+
+        self.assertEqual(response.status_code, 302)
+        with self.client.session_transaction() as browser_session:
+            self.assertNotIn("admin_authenticated", browser_session)
+
     def test_standalone_public_pages_offer_back_to_home(self):
         for path in ("/login", "/admin/login", "/portal/register", "/faq", "/terms", "/privacy"):
             with self.subTest(path=path):

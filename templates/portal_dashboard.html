@@ -3,18 +3,62 @@
 {% block title %}My health · Avenara{% endblock %}
 
 {% block content %}
+<style>
+    .announcement-popup { position: fixed; z-index: 25; top: 20px; right: 20px; width: min(440px, calc(100vw - 40px)); padding: 20px; border: 1px solid rgba(101, 230, 193, .38); border-radius: 18px; background: #192334; box-shadow: 0 18px 56px rgba(0, 0, 0, .48); }
+    .announcement-popup h2 { margin: 0 0 8px; font-size: 17px; }
+    .announcement-popup p { margin: 0 0 14px; color: var(--muted); white-space: pre-wrap; }
+    .announcement-popup form { display: flex; justify-content: flex-end; }
+    .announcement-inbox article { padding: 14px 0; border-bottom: 1px solid var(--line); }
+    .announcement-inbox article:last-child { border-bottom: 0; }
+    .announcement-inbox p { white-space: pre-wrap; }
+</style>
+{% set active_announcements = announcements|selectattr('dismissed_at', 'equalto', none)|list %}
+{% if active_announcements %}
+{% set announcement = active_announcements[0] %}
+<aside class="announcement-popup" role="status" aria-live="polite">
+    <p class="eyebrow"><i class="fas fa-bullhorn"></i> New announcement</p>
+    <h2>{{ announcement.subject }}</h2>
+    <p>{{ announcement.body }}</p>
+    <form method="POST" action="{{ url_for('dismiss_portal_announcement', announcement_id=announcement._id) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button class="btn btn-sm" type="submit">Dismiss</button>
+    </form>
+</aside>
+{% endif %}
 <section class="dashboard-section">
     <p class="eyebrow"><i class="fas fa-user-shield"></i> Private patient portal</p>
     <h1 class="dashboard-section-title" style="margin-top: 6px;">My health overview</h1>
     <div class="patient-info">
         <h2>{{ patient.first_name }} {{ patient.last_name }}</h2>
         <p style="margin: 0; color: var(--muted);">Patient ID {{ patient.patient_id }} · Date of birth {{ patient.date_of_birth }}</p>
+        <p style="margin: 10px 0 0;"><a href="{{ url_for('portal_change_password') }}" style="color: var(--mint);">Change password <i class="fas fa-arrow-right"></i></a></p>
+        <form method="POST" action="{{ url_for('update_portal_newsletter_preference') }}" style="margin-top: 12px;">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <label style="display: flex; align-items: flex-start; gap: 9px; color: var(--muted);">
+                <input type="checkbox" name="newsletter_consent" {% if newsletter_consent %}checked{% endif %}>
+                Email me general clinic newsletters. I can unsubscribe here at any time.
+            </label>
+            <button class="btn btn-sm" type="submit" style="margin-top: 8px;">Save email preference</button>
+        </form>
     </div>
     <div class="flash-message" style="color: var(--muted);">
         <i class="fas fa-lock" style="color: var(--mint);"></i>
         This read-only view contains your personal health information. Only your own chart is shown.
     </div>
 </section>
+
+{% if announcements %}
+<section class="card announcement-inbox dashboard-section">
+    <h2 class="dashboard-section-title"><i class="fas fa-inbox"></i> Announcements</h2>
+    {% for announcement in announcements %}
+    <article>
+        <h3>{{ announcement.subject }} {% if announcement.dismissed_at %}<span class="badge">Read</span>{% else %}<span class="badge badge-success">New</span>{% endif %}</h3>
+        <p>{{ announcement.body }}</p>
+        <small>{{ announcement.created_at }}</small>
+    </article>
+    {% endfor %}
+</section>
+{% endif %}
 
 <section class="dashboard-section">
     <h2 class="dashboard-section-title"><i class="fas fa-vial"></i> Blood test results</h2>

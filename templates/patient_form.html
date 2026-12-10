@@ -6,6 +6,7 @@
 <h2>{% if patient %}Edit{% else %}Add New{% endif %} Patient</h2>
 
 <form method="POST" style="max-width: 800px;">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <div class="form-row">
         <div class="form-group">
             <label for="patient_id">Patient ID *</label>
@@ -41,6 +42,23 @@
             <input type="text" id="phone" name="phone" value="{{ patient.phone if patient else '' }}">
         </div>
     </div>
+
+    {% if not patient %}
+    <section class="form-group" aria-labelledby="portal-access-heading">
+        <h3 id="portal-access-heading">Patient portal access (optional)</h3>
+        <p>To create a portal login now, enter a temporary password. The patient will need to change it at first sign-in. Share it through a secure channel, not email. Leave both password fields blank if the patient will register using email verification.</p>
+        <div class="form-row">
+            <div class="form-group">
+                <label for="portal_password">Temporary portal password (12+ characters)</label>
+                <input type="password" id="portal_password" name="portal_password" minlength="12" maxlength="256" autocomplete="new-password">
+            </div>
+            <div class="form-group">
+                <label for="confirm_portal_password">Confirm temporary password</label>
+                <input type="password" id="confirm_portal_password" name="confirm_portal_password" minlength="12" maxlength="256" autocomplete="new-password">
+            </div>
+        </div>
+    </section>
+    {% endif %}
     
     <div class="form-group">
         <label for="address">Address</label>

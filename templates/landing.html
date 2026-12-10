@@ -40,9 +40,9 @@
 </section>
 
 <section id="faq" class="dashboard-section">
-    <div style="display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap;">
+    <div class="faq-section-header">
         <h2 class="dashboard-section-title"><i class="fas fa-circle-question"></i> Frequently asked questions</h2>
-        <a href="{{ url_for('faq') }}" style="color: var(--mint);">View help center <i class="fas fa-arrow-right"></i></a>
+        <a class="faq-help-link" href="{{ url_for('faq') }}">View help center <i class="fas fa-arrow-right"></i></a>
     </div>
     <div class="card faq-list">{% include "_faq_content.html" %}</div>
 </section>

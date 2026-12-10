@@ -9,6 +9,7 @@
 
 <h3>Add Medication</h3>
 <form method="POST" style="margin-bottom: 30px; max-width: 800px;">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <div class="form-row">
         <div class="form-group">
             <label for="medication_name">Medication Name *</label>

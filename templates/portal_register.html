@@ -25,6 +25,7 @@
         font-size: 16px;
         transition: border-color .2s ease, box-shadow .2s ease, background .2s ease;
     }
+    .registration-form input[type="checkbox"] { display: inline-block; width: auto; flex: 0 0 auto; }
     .registration-form input[type="date"] {
         min-height: 54px;
         padding: 12px;
@@ -88,6 +89,10 @@
                 <input id="confirm_password" type="password" name="confirm_password" autocomplete="new-password" minlength="12" required>
             </div>
         </div>
+        <label style="display: flex; align-items: flex-start; gap: 9px; margin: 0 0 16px; color: var(--muted);">
+            <input type="checkbox" name="newsletter_consent" style="margin-top: 5px;">
+            Email me general clinic newsletters. I can change this preference in my portal.
+        </label>
         <button class="btn registration-submit" type="submit" {% if not signup_enabled %}disabled{% endif %}><i class="fas fa-envelope-circle-check"></i> Send verification code</button>
     </form>
     <p style="margin: 18px 0 0; color: var(--muted);">Already registered? <a href="{{ url_for('portal_login') }}" style="color: var(--mint);">Sign in</a></p>

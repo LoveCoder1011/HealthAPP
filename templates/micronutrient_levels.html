@@ -13,6 +13,7 @@
 
 <h3>Add Micronutrient Level Test Results</h3>
 <form method="POST" style="margin-bottom: 30px;">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <div class="form-group">
         <label for="test_date">Test Date (YYYY-MM-DD)</label>
         <input type="date" id="test_date" name="test_date" value="{{ today.isoformat() }}" required>

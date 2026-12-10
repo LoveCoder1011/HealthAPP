@@ -38,7 +38,14 @@ environment variables; never use a Brevo API key as the SMTP password.
 Render deployment is configured by [`render.yaml`](render.yaml) (mirrored in
 [`.render.yaml`](.render.yaml) as requested). Create a MongoDB Atlas database, then provide
 `MONGODB_URI`, `ADMIN_USERNAME`, `ADMIN_PASSWORD`, and Brevo SMTP credentials as Render
-environment variables.
+environment variables. The blueprint also defines a separate newsletter cron service that
+checks for due campaigns every minute; Render charges at least $1/month for each cron service.
+Configure its MongoDB and SMTP environment variables as well as the web service's. Campaign
+times use the admin's browser timezone. Existing verified accounts receive campaign emails
+based on the administrator's consent confirmation; new accounts must opt in, and patients can
+unsubscribe from future emails in their portal. In-app announcements are available to all
+verified portal accounts. Locally, run `python newsletter_worker.py` on a schedule to process
+campaigns. Never include personal health information in campaign content.
 
 ## Features
 
@@ -49,7 +56,12 @@ environment variables.
   the signed-in patient's own record.
 - **Verified self-registration** matches patient ID, date of birth, and the email on file,
   then verifies through a time-limited Brevo SMTP code.
+- **Staff-assisted portal setup** is available while adding a patient: enter an optional
+  temporary password to create their portal account, and have them change it at first
+  sign-in. Leave it blank for the patient to use verified self-registration.
 - **Role isolation** prevents patient accounts from opening staff or admin routes.
+- **Admin portal management** lets staff reset a patient's temporary password, which must be changed at next sign-in, and send plain-text email to a patient portal address on file.
+- **Patient newsletters** support one-time, weekly, and monthly schedules, email delivery, and dismissible in-app announcements.
 
 ### Core Functionality
 

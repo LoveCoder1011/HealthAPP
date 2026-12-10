@@ -13,6 +13,7 @@
 
 <h3>Add Reproductive Health Information</h3>
 <form method="POST" style="margin-bottom: 30px;">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <div class="form-group">
         <label for="record_date">Record Date (YYYY-MM-DD)</label>
         <input type="date" id="record_date" name="record_date" value="{{ today.isoformat() }}" required>
