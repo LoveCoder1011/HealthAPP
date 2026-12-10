@@ -204,6 +204,33 @@ class AdminAuthTests(unittest.TestCase):
         with self.client.session_transaction() as browser_session:
             self.assertNotIn("admin_authenticated", browser_session)
 
+    def test_patient_dashboard_logout_is_a_csrf_protected_post_form(self):
+        with self.client.session_transaction() as browser_session:
+            browser_session["portal_patient_id"] = 42
+            browser_session["csrf_token"] = "test-csrf-token"
+
+        response = self.client.get("/support")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(
+            b'<form class="nav-logout-form" method="POST" action="/portal/logout">',
+            response.data,
+        )
+        self.assertIn(b'name="csrf_token" value="test-csrf-token"', response.data)
+        self.assertNotIn(b'href="/portal/logout"', response.data)
+
+    def test_authenticated_header_replaces_menu_with_live_context(self):
+        with self.client.session_transaction() as browser_session:
+            browser_session["portal_patient_id"] = 42
+
+        response = self.client.get("/support")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b'data-session-context', response.data)
+        self.assertIn(b'data-session-date', response.data)
+        self.assertIn(b'data-session-timezone', response.data)
+        self.assertNotIn(b'class="mobile-menu-toggle"', response.data)
+
     def test_standalone_public_pages_offer_back_to_home(self):
         for path in ("/login", "/admin/login", "/portal/register", "/faq", "/terms", "/privacy"):
             with self.subTest(path=path):

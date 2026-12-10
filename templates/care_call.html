@@ -1,0 +1,165 @@
+{% extends "base.html" %}
+
+{% block title %}Audio consultation · Avenara{% endblock %}
+
+{% block extra_css %}
+<style>
+    .call-stage { display: grid; min-height: 570px; place-items: center; padding: 24px; }
+    .call-card { width: min(620px, 100%); text-align: center; }
+    .call-avatar { width: 150px; height: 150px; margin: 0 auto 22px; object-fit: cover; border: 2px solid rgba(101, 230, 193, .3); border-radius: 50%; box-shadow: 0 20px 60px rgba(101, 230, 193, .12); }
+    .call-card h1 { margin: 0 0 8px; font-size: 28px; }
+    .call-status { min-height: 24px; color: var(--muted); }
+    .call-controls { display: flex; justify-content: center; gap: 12px; margin-top: 25px; }
+    .call-control { width: 54px; height: 54px; padding: 0; border-radius: 50%; }
+    .call-control.danger { color: #fff; background: #d84c68; }
+    .call-control.active { color: #101522; background: var(--amber); }
+    .call-note { max-width: 520px; margin: 22px auto 0; color: var(--muted); font-size: 11px; }
+</style>
+{% endblock %}
+
+{% block content %}
+<section class="card call-stage">
+    <div class="call-card">
+        <img class="call-avatar" src="{{ url_for('static', filename=doctor.image) }}" alt="{{ doctor.name }}">
+        <p class="eyebrow">{{ 'Patient consultation' if role == 'doctor' else doctor.specialty }}</p>
+        <h1>{{ doctor.name }}</h1>
+        <p class="call-status" id="call-status">Preparing secure audio connection…</p>
+        <div class="call-controls">
+            <button class="btn call-control" id="mute-control" type="button" aria-label="Mute microphone"><i class="fas fa-microphone"></i></button>
+            <button class="btn call-control danger" id="end-call" type="button" aria-label="End call"><i class="fas fa-phone-slash"></i></button>
+        </div>
+        <p class="call-note">Keep this page open while the call connects. Microphone access is required. The call is peer-to-peer; signaling is stored only for the duration of the session.</p>
+    </div>
+</section>
+<audio id="remote-audio" autoplay></audio>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+    (() => {
+        const role = "{{ role }}";
+        const callId = "{{ call_id }}";
+        const status = document.getElementById("call-status");
+        const remoteAudio = document.getElementById("remote-audio");
+        const muteControl = document.getElementById("mute-control");
+        const endCall = document.getElementById("end-call");
+        const signalUrl = role === "patient"
+            ? "{{ url_for('portal_care_call_signal', call_id=call_id) }}"
+            : "{{ url_for('admin_care_call_signal', call_id=call_id) }}";
+        const csrfToken = "{{ csrf_token }}";
+        let peer;
+        let localStream;
+        let pollTimer;
+        let ended = false;
+        let remoteOfferApplied = false;
+        const seenCandidates = new Set();
+
+        const postSignal = async (type, payload = "") => {
+            const body = new URLSearchParams({ csrf_token: csrfToken, type, payload });
+            await fetch(signalUrl, { method: "POST", body });
+        };
+
+        const addCandidate = async (candidate) => {
+            const serialized = JSON.stringify(candidate);
+            if (seenCandidates.has(serialized)) return;
+            seenCandidates.add(serialized);
+            await postSignal("candidate", serialized);
+        };
+
+        const setupPeer = () => {
+            peer = new RTCPeerConnection({ iceServers: [{ urls: "stun:stun.l.google.com:19302" }] });
+            localStream.getTracks().forEach((track) => peer.addTrack(track, localStream));
+            peer.onicecandidate = (event) => {
+                if (event.candidate) addCandidate(event.candidate.toJSON());
+            };
+            peer.ontrack = (event) => {
+                remoteAudio.srcObject = event.streams[0];
+                status.textContent = "Connected · audio call in progress";
+            };
+            peer.onconnectionstatechange = () => {
+                if (peer.connectionState === "disconnected" || peer.connectionState === "failed") {
+                    status.textContent = "The audio connection was interrupted.";
+                }
+            };
+        };
+
+        const poll = async () => {
+            if (ended) return;
+            try {
+                const response = await fetch(signalUrl);
+                const data = await response.json();
+                if (data.status === "ended") {
+                    status.textContent = "The call has ended.";
+                    endLocalCall(false);
+                    return;
+                }
+                if (role === "patient" && data.answer && peer.signalingState === "have-local-offer") {
+                    await peer.setRemoteDescription(JSON.parse(data.answer));
+                    status.textContent = "Doctor joined · connecting…";
+                }
+                if (role === "doctor" && data.offer && !remoteOfferApplied && peer.signalingState === "stable") {
+                    await peer.setRemoteDescription(JSON.parse(data.offer));
+                    remoteOfferApplied = true;
+                    const answer = await peer.createAnswer();
+                    await peer.setLocalDescription(answer);
+                    await postSignal("answer", JSON.stringify(answer));
+                    status.textContent = "Joining patient…";
+                }
+                const candidates = role === "patient" ? data.doctor_candidates : data.patient_candidates;
+                for (const candidate of candidates || []) {
+                    const serialized = JSON.stringify(candidate);
+                    if (!seenCandidates.has(serialized)) {
+                        seenCandidates.add(serialized);
+                        await peer.addIceCandidate(JSON.parse(candidate));
+                    }
+                }
+            } catch (error) {
+                status.textContent = "Waiting for the other participant…";
+            }
+            pollTimer = setTimeout(poll, 1000);
+        };
+
+        const endLocalCall = async (notify = true) => {
+            if (ended) return;
+            ended = true;
+            clearTimeout(pollTimer);
+            if (notify) await postSignal("end");
+            peer?.close();
+            localStream?.getTracks().forEach((track) => track.stop());
+            status.textContent = "Call ended.";
+            endCall.disabled = true;
+        };
+
+        const start = async () => {
+            try {
+                localStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                setupPeer();
+                if (role === "patient") {
+                    const offer = await peer.createOffer();
+                    await peer.setLocalDescription(offer);
+                    await postSignal("offer", JSON.stringify(offer));
+                    status.textContent = "Calling the doctor…";
+                } else {
+                    status.textContent = "Waiting for the patient to call…";
+                }
+                poll();
+            } catch (error) {
+                status.textContent = "Microphone access is required to start this call.";
+                endCall.disabled = true;
+            }
+        };
+
+        muteControl.addEventListener("click", () => {
+            const enabled = localStream?.getAudioTracks()[0]?.enabled;
+            if (localStream?.getAudioTracks()[0]) localStream.getAudioTracks()[0].enabled = !enabled;
+            muteControl.classList.toggle("active", enabled);
+            muteControl.innerHTML = enabled ? '<i class="fas fa-microphone-slash"></i>' : '<i class="fas fa-microphone"></i>';
+        });
+        endCall.addEventListener("click", () => endLocalCall(true));
+        window.addEventListener("beforeunload", () => {
+            if (!ended) postSignal("end");
+        });
+        start();
+    })();
+</script>
+{% endblock %}

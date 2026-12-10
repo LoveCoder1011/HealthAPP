@@ -268,6 +268,9 @@ def init_database():
         mongo_database["newsletter_campaigns"].create_index([("status", 1), ("next_send_at", 1)])
         mongo_database["newsletter_campaigns"].create_index("created_at")
         mongo_database["portal_announcements"].create_index([("patient_ref", 1), ("created_at", -1)])
+        mongo_database["care_consultations"].create_index([("patient_ref", 1), ("created_at", -1)])
+        mongo_database["care_messages"].create_index([("patient_ref", 1), ("doctor_id", 1), ("created_at", 1)])
+        mongo_database["care_calls"].create_index([("patient_ref", 1), ("created_at", -1)])
         for model in MODEL_TYPES:
             collection = mongo_database[model.__tablename__]
             collection.create_index("id", unique=True)

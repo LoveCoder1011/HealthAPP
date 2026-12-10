@@ -54,6 +54,13 @@ campaigns. Never include personal health information in campaign content.
 - **Clinical workspace** for staff: dashboard, patient management, and clinical data entry.
 - **Patient portal** at `/portal`: separate email/password sign-in with read-only access to
   the signed-in patient's own record.
+- **Avenara assistant** is available as a sticky chat on every page, explains app features and
+  general health topics, discusses privacy, and directs patients to support or a doctor.
+- **Customer support** at `/support` provides account, privacy, urgent-care, and consultation
+  guidance.
+- **Medical doctor care** at `/portal/doctors` includes doctor profiles and credentials,
+  consultation requests, private text chat, voice-note recording, and peer-to-peer audio calls.
+  The staff care console at `/admin/care` receives requests and lets the care team reply or join calls.
 - **Verified self-registration** matches patient ID, date of birth, and the email on file,
   then verifies through a time-limited Brevo SMTP code.
 - **Staff-assisted portal setup** is available while adding a patient: enter an optional
@@ -210,6 +217,9 @@ The web application stores records in MongoDB collections:
 - `patient_needs`: Individual patient requirements
 - `gynecological_risk_indicators`: Risk assessment data
 - `admin_events`: Minimal administrator sign-in audit events
+- `care_consultations`: Patient consultation requests and status
+- `care_messages`: Patient/doctor text messages and stored voice notes
+- `care_calls`: Temporary WebRTC call signaling state, cleared when a call ends
 
 ## Reference Ranges
 

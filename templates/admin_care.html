@@ -1,0 +1,96 @@
+{% extends "base.html" %}
+
+{% block title %}Doctor care · Avenara{% endblock %}
+
+{% block extra_css %}
+<style>
+    .care-admin-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(320px, .55fr); gap: 14px; }
+    .care-admin-table { width: 100%; }
+    .care-thread { padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: rgba(255,255,255,.02); }
+    .care-thread p { margin: 5px 0; color: var(--muted); }
+    .care-thread .doctor-message { color: var(--mint); }
+    .call-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+    .call-row:last-child { border-bottom: 0; }
+    @media (max-width: 900px) { .care-admin-grid { grid-template-columns: 1fr; } }
+</style>
+{% endblock %}
+
+{% block content %}
+<section class="dashboard-section">
+    <p class="eyebrow"><i class="fas fa-user-doctor"></i> Doctor care workspace</p>
+    <h1 class="dashboard-section-title" style="margin-top: 6px;">Consultations, messages, and audio calls.</h1>
+    <p class="page-hero-copy">Reply to patient conversations and join active patient call rooms from this care-team console.</p>
+</section>
+
+<section class="care-admin-grid dashboard-section">
+    <article class="card">
+        <h2 class="dashboard-section-title"><i class="fas fa-calendar-check"></i> Consultation requests</h2>
+        {% if consultations %}
+        <div class="table-wrap"><table class="care-admin-table">
+            <thead><tr><th>Patient</th><th>Doctor</th><th>Requested</th><th>Reason</th><th>Status</th></tr></thead>
+            <tbody>
+            {% for consultation in consultations %}
+            <tr>
+                <td>{{ patient_by_id.get(consultation.patient_ref).first_name if patient_by_id.get(consultation.patient_ref) else 'Patient #' ~ consultation.patient_ref }} {{ patient_by_id.get(consultation.patient_ref).last_name if patient_by_id.get(consultation.patient_ref) }}</td>
+                <td>{{ doctors|selectattr('id', 'equalto', consultation.doctor_id)|map(attribute='name')|first or consultation.doctor_id }}</td>
+                <td>{{ consultation.requested_at }}</td>
+                <td>{{ consultation.reason or '—' }}</td>
+                <td><span class="badge badge-warning">{{ consultation.status }}</span></td>
+            </tr>
+            {% endfor %}
+            </tbody>
+        </table></div>
+        {% else %}<p style="color: var(--muted);">No consultation requests yet.</p>{% endif %}
+    </article>
+
+    <article class="card">
+        <h2 class="dashboard-section-title"><i class="fas fa-phone-volume"></i> Active call rooms</h2>
+        {% for call in calls %}
+        <div class="call-row">
+            <div>
+                <strong>Patient #{{ call.patient_ref }}</strong>
+                <p style="margin: 3px 0; color: var(--muted);">{{ doctors|selectattr('id', 'equalto', call.doctor_id)|map(attribute='name')|first }} · {{ call.status }}</p>
+            </div>
+            {% if call.status != 'ended' %}
+            <a class="btn btn-sm" href="{{ url_for('admin_care_call', call_id=call._id) }}"><i class="fas fa-phone"></i> Join</a>
+            {% endif %}
+        </div>
+        {% else %}<p style="color: var(--muted);">No call rooms have been created.</p>{% endfor %}
+    </article>
+</section>
+
+<section class="care-admin-grid dashboard-section">
+    <article class="card">
+        <h2 class="dashboard-section-title"><i class="fas fa-comments"></i> Recent care messages</h2>
+        {% for message in messages %}
+        <div class="care-thread">
+            <strong>Patient #{{ message.patient_ref }} · {{ doctors|selectattr('id', 'equalto', message.doctor_id)|map(attribute='name')|first }}</strong>
+            <p class="{{ 'doctor-message' if message.sender == 'doctor' else '' }}">{{ message.body or 'Voice note' }}</p>
+            <small style="color: var(--muted);">{{ message.sender }} · {{ message.created_at }}</small>
+        </div>
+        {% else %}<p style="color: var(--muted);">No care messages yet.</p>{% endfor %}
+    </article>
+
+    <article class="card">
+        <h2 class="dashboard-section-title"><i class="fas fa-reply"></i> Reply to a patient</h2>
+        <form method="POST" action="{{ url_for('admin_care_message') }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <div class="form-group">
+                <label for="patient_ref">Patient reference</label>
+                <input id="patient_ref" name="patient_ref" type="number" min="1" required>
+            </div>
+            <div class="form-group">
+                <label for="doctor_id">Doctor profile</label>
+                <select id="doctor_id" name="doctor_id" required>
+                    {% for doctor in doctors %}<option value="{{ doctor.id }}">{{ doctor.name }}</option>{% endfor %}
+                </select>
+            </div>
+            <div class="form-group">
+                <label for="body">Message</label>
+                <textarea id="body" name="body" maxlength="2000" required></textarea>
+            </div>
+            <button class="btn" type="submit"><i class="fas fa-paper-plane"></i> Send reply</button>
+        </form>
+    </article>
+</section>
+{% endblock %}

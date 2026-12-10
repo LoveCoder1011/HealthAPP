@@ -8,6 +8,7 @@ import hashlib
 import os
 import secrets
 import smtplib
+from bson.binary import Binary
 from flask import Flask, abort, current_app, render_template, request, redirect, url_for, flash, jsonify, session as web_session
 from datetime import datetime, date, timedelta, timezone
 from sqlalchemy import desc
@@ -36,7 +37,43 @@ app.config.update(
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE="Lax",
     SESSION_COOKIE_SECURE=os.getenv("SESSION_COOKIE_SECURE", "true").strip().lower() != "false",
+    MAX_CONTENT_LENGTH=8 * 1024 * 1024,
 )
+
+DOCTORS = (
+    {
+        "id": "dr-amara-okafor",
+        "name": "Dr. Amara Okafor",
+        "specialty": "Women's Health & Preventive Care",
+        "credentials": "MD, FACOG · 12 years in practice",
+        "image": "doctor-amara.svg",
+        "bio": "Provides compassionate preventive care, reproductive health guidance, and long-term wellness planning.",
+        "languages": "English, Igbo",
+        "availability": "Mon–Fri · 9:00 AM–5:00 PM",
+    },
+    {
+        "id": "dr-elena-marquez",
+        "name": "Dr. Elena Marquez",
+        "specialty": "Internal Medicine & Nutrition",
+        "credentials": "MD, DipABLM · 9 years in practice",
+        "image": "doctor-elena.svg",
+        "bio": "Supports patients with nutrition, metabolic health, lab review, and sustainable lifestyle changes.",
+        "languages": "English, Spanish",
+        "availability": "Tue–Sat · 10:00 AM–6:00 PM",
+    },
+    {
+        "id": "dr-maya-patel",
+        "name": "Dr. Maya Patel",
+        "specialty": "Mental Wellness & Integrative Care",
+        "credentials": "MD, MPH · 8 years in practice",
+        "image": "doctor-maya.svg",
+        "bio": "Offers a whole-person approach to stress, sleep, emotional wellbeing, and integrative care.",
+        "languages": "English, Hindi",
+        "availability": "Mon–Thu · 11:00 AM–7:00 PM",
+    },
+)
+
+DOCTOR_BY_ID = {doctor["id"]: doctor for doctor in DOCTORS}
 
 # Verify the configured MongoDB instance before accepting requests.
 init_database()
@@ -57,7 +94,7 @@ def require_admin_login():
     public_endpoints = {
         "index", "admin_login", "portal_login", "portal_register",
         "portal_verify", "portal_logout", "about", "how_it_works",
-        "faq", "terms", "privacy",
+        "faq", "terms", "privacy", "support", "avenara_chat",
         "health", "static",
     }
     if endpoint in public_endpoints:
@@ -75,7 +112,12 @@ def require_admin_login():
             return redirect(url_for("dashboard"))
         return None
     if web_session.get("portal_patient_id"):
-        if endpoint in {"portal_dashboard", "portal_change_password", "update_portal_newsletter_preference", "portal_logout"}:
+        if endpoint in {
+            "portal_dashboard", "portal_change_password", "update_portal_newsletter_preference",
+            "portal_logout", "portal_doctors", "book_consultation", "portal_care_messages",
+            "portal_care_voice", "portal_care_audio", "start_care_call", "portal_care_call",
+            "portal_care_call_signal",
+        }:
             return None
         return redirect(url_for("portal_dashboard"))
     if endpoint.startswith("portal_"):
@@ -122,6 +164,75 @@ def send_portal_verification(email, code):
         f"Your verification code is {code}. It expires in 10 minutes. "
         "If you did not request this, you can ignore this message.",
     )
+
+
+def avenara_reply(message):
+    normalized = message.lower()
+    if any(word in normalized for word in ("emergency", "chest pain", "can't breathe", "cannot breathe", "suicide")):
+        return {
+            "message": "If this may be an emergency, call your local emergency service now or go to the nearest emergency department. Avenara cannot provide emergency care.",
+            "suggestions": ["Find a doctor", "Review privacy"],
+            "action": {"label": "Book a consultation", "url": url_for("support")},
+        }
+    if any(word in normalized for word in ("privacy", "secure", "security", "stored", "data")):
+        return {
+            "message": "Avenara protects access with private patient accounts, password hashing, secure session cookies, CSRF checks, and patient-specific record access. Clinical records are stored in the configured MongoDB database. I can explain the controls, but I never expose another patient's information.",
+            "suggestions": ["How is my account protected?", "Who can see my records?", "Book a consultation"],
+            "action": {"label": "Read the privacy notice", "url": url_for("privacy")},
+        }
+    if any(word in normalized for word in ("book", "appointment", "consultation", "doctor", "specialist")):
+        return {
+            "message": "You can compare doctor profiles, choose a preferred date and time, and book a consultation from the Medical Doctors area. You can also continue in a private one-on-one chat or start an audio call after booking.",
+            "suggestions": ["Show available doctors", "What should I prepare?", "Contact support"],
+            "action": {"label": "View medical doctors", "url": url_for("support")},
+        }
+    if any(word in normalized for word in ("blood", "vitamin", "lab", "test", "glucose", "hemoglobin")):
+        return {
+            "message": "Your portal organizes blood tests, vitamins, micronutrients, medications, reproductive health, genetics, and screening results. I can help explain general lab concepts, but a clinician should interpret your values in the context of your history.",
+            "suggestions": ["Explain a blood test", "Prepare for a consultation", "Review my records"],
+            "action": {"label": "Open patient portal", "url": url_for("portal_dashboard")},
+        }
+    if any(word in normalized for word in ("medication", "medicine", "dose", "side effect")):
+        return {
+            "message": "Never stop, change, or combine a medication without guidance from your prescriber. I can help you prepare questions about dose, timing, interactions, and side effects, and I can direct you to a doctor for personalized advice.",
+            "suggestions": ["Questions to ask my doctor", "Book a consultation", "Review medications"],
+            "action": {"label": "Ask a doctor", "url": url_for("support")},
+        }
+    if any(word in normalized for word in ("support", "help", "contact", "problem")):
+        return {
+            "message": "Customer support can help with account access, portal navigation, booking, privacy questions, and technical issues. For a clinical concern, choose a doctor from the consultation directory.",
+            "suggestions": ["Reset my password", "Book a consultation", "Privacy help"],
+            "action": {"label": "Open customer support", "url": url_for("support")},
+        }
+    if any(word in normalized for word in ("explain avenara", "how does avenara", "features", "what can you do")):
+        return {
+            "message": "Avenara organizes blood tests, vitamins, micronutrients, medications, reproductive health, genetics, screening risks, and personal health goals. The patient portal provides private records, doctor profiles, consultation requests, one-on-one messages, voice notes, audio calls, announcements, and privacy controls. Staff can manage records and respond through the care workspace.",
+            "suggestions": ["How is my data protected?", "Book a consultation", "Explain my health records"],
+            "action": {"label": "View all support paths", "url": url_for("support")},
+        }
+    if any(word in normalized for word in ("sleep", "stress", "anxiety", "mental health", "mood")):
+        return {
+            "message": "Sleep, stress, and mood can affect one another. Consistent sleep and wake times, daylight, movement, and a manageable evening routine may help. Persistent anxiety, low mood, panic, sleep disruption, or thoughts of self-harm deserve support from a qualified clinician; urgent thoughts of self-harm require emergency help.",
+            "suggestions": ["Prepare for a mental health visit", "Book a consultation", "Emergency guidance"],
+            "action": {"label": "Find a doctor", "url": url_for("support")},
+        }
+    if any(word in normalized for word in ("nutrition", "diet", "weight", "iron", "vitamin")):
+        return {
+            "message": "A balanced diet usually emphasizes vegetables, fruit, whole grains, protein, healthy fats, and adequate hydration. Needs vary with health history, medications, pregnancy, allergies, and lab results. Avoid starting high-dose supplements without reviewing your results and medications with a clinician.",
+            "suggestions": ["Review my vitamin records", "Prepare nutrition questions", "Book a consultation"],
+            "action": {"label": "Ask a doctor", "url": url_for("support")},
+        }
+    if any(word in normalized for word in ("hello", "hi ", "hey", "good morning", "good afternoon")):
+        return {
+            "message": "Hello, I’m Avenara. I’m a personalized health researcher for this app—not a medical doctor. I can explain Avenara’s features, help you understand general health information, discuss privacy, and guide you to the right care.",
+            "suggestions": ["How does Avenara protect my data?", "Explain my health records", "Book a doctor"],
+            "action": {"label": "Explore support", "url": url_for("support")},
+        }
+    return {
+        "message": "I can help with general health education, Avenara features, privacy, and preparation for a clinical conversation. I do not diagnose conditions or replace a licensed clinician. Tell me what you’d like to understand, or use the options below.",
+        "suggestions": ["Explain Avenara", "Privacy and security", "Book a consultation"],
+        "action": {"label": "Visit customer support", "url": url_for("support")},
+    }
 
 
 @app.context_processor
@@ -707,6 +818,369 @@ def terms():
 @app.route("/privacy")
 def privacy():
     return render_template("privacy.html")
+
+
+@app.route("/support")
+def support():
+    return render_template("support.html", doctors=DOCTORS)
+
+
+@app.route("/api/avenara/chat", methods=["POST"])
+def avenara_chat():
+    if not valid_csrf_token():
+        abort(400, description="Invalid form token. Reload the page and try again.")
+    message = request.form.get("message", "").strip()
+    if not message:
+        abort(400, description="Enter a message.")
+    if len(message) > 1000:
+        abort(400, description="Keep your message under 1,000 characters.")
+    return jsonify(avenara_reply(message))
+
+
+def _portal_patient_or_redirect():
+    patient_ref = web_session.get("portal_patient_id")
+    if not patient_ref:
+        return None, redirect(url_for("portal_login"))
+    account = get_database()["portal_users"].find_one({"patient_ref": patient_ref})
+    if not account:
+        web_session.clear()
+        return None, redirect(url_for("portal_login"))
+    session = get_session()
+    try:
+        patient = session.query(Patient).filter_by(id=patient_ref).first()
+    finally:
+        close_session(session)
+    if not patient:
+        web_session.clear()
+        return None, redirect(url_for("portal_login"))
+    return patient, None
+
+
+@app.route("/portal/doctors")
+def portal_doctors():
+    patient, redirect_response = _portal_patient_or_redirect()
+    if redirect_response:
+        return redirect_response
+    database = get_database()
+    consultations = list(database["care_consultations"].find(
+        {"patient_ref": patient.id}
+    ).sort("created_at", -1).limit(10))
+    messages = list(database["care_messages"].find(
+        {"patient_ref": patient.id}
+    ).sort("created_at", -1).limit(20))
+    return render_template(
+        "portal_doctors.html",
+        patient=patient,
+        doctors=DOCTORS,
+        consultations=consultations,
+        messages=messages,
+    )
+
+
+@app.route("/portal/doctors/<doctor_id>/book", methods=["POST"])
+def book_consultation(doctor_id):
+    patient, redirect_response = _portal_patient_or_redirect()
+    if redirect_response:
+        return redirect_response
+    doctor = DOCTOR_BY_ID.get(doctor_id)
+    if not doctor:
+        abort(404)
+    requested_date = request.form.get("requested_date", "").strip()
+    requested_time = request.form.get("requested_time", "").strip()
+    reason = request.form.get("reason", "").strip()
+    try:
+        consultation_at = datetime.combine(
+            date.fromisoformat(requested_date),
+            datetime.strptime(requested_time, "%H:%M").time(),
+        )
+    except ValueError:
+        flash("Choose a valid consultation date and time.", "error")
+        return redirect(url_for("portal_doctors"))
+    if consultation_at <= datetime.now() or len(reason) > 500:
+        flash("Choose a future time and keep your reason under 500 characters.", "error")
+        return redirect(url_for("portal_doctors"))
+    get_database()["care_consultations"].insert_one({
+        "patient_ref": patient.id,
+        "doctor_id": doctor_id,
+        "requested_at": consultation_at,
+        "reason": reason,
+        "status": "requested",
+        "created_at": datetime.now(timezone.utc).replace(tzinfo=None),
+    })
+    flash(f"Consultation request sent to {doctor['name']}.", "success")
+    return redirect(url_for("portal_doctors"))
+
+
+@app.route("/portal/care/messages/<doctor_id>", methods=["GET", "POST"])
+def portal_care_messages(doctor_id):
+    patient, redirect_response = _portal_patient_or_redirect()
+    if redirect_response:
+        return redirect_response
+    if doctor_id not in DOCTOR_BY_ID:
+        abort(404)
+    collection = get_database()["care_messages"]
+    if request.method == "POST":
+        body = request.form.get("body", "").strip()
+        if not body or len(body) > 2000:
+            abort(400, description="Enter a message of 1 to 2,000 characters.")
+        result = collection.insert_one({
+            "patient_ref": patient.id,
+            "doctor_id": doctor_id,
+            "sender": "patient",
+            "body": body,
+            "message_type": "text",
+            "created_at": datetime.now(timezone.utc).replace(tzinfo=None),
+        })
+        return jsonify({"id": str(result.inserted_id), "status": "sent"})
+    messages = list(collection.find(
+        {"patient_ref": patient.id, "doctor_id": doctor_id},
+        {"audio_data": 0},
+    ).sort("created_at", 1).limit(100))
+    return jsonify([
+        {
+            "id": str(message["_id"]),
+            "sender": message["sender"],
+            "body": message.get("body", ""),
+            "message_type": message.get("message_type", "text"),
+            "created_at": message["created_at"].isoformat(),
+            "has_audio": bool(message.get("has_audio")),
+        }
+        for message in messages
+    ])
+
+
+@app.route("/portal/care/voice/<doctor_id>", methods=["POST"])
+def portal_care_voice(doctor_id):
+    patient, redirect_response = _portal_patient_or_redirect()
+    if redirect_response:
+        return redirect_response
+    if doctor_id not in DOCTOR_BY_ID:
+        abort(404)
+    audio = request.files.get("audio")
+    if not audio:
+        abort(400, description="Choose a voice recording.")
+    audio_data = audio.read(5 * 1024 * 1024 + 1)
+    if len(audio_data) > 5 * 1024 * 1024:
+        abort(413, description="Voice recordings must be 5 MB or smaller.")
+    if not audio_data:
+        abort(400, description="The voice recording is empty.")
+    result = get_database()["care_messages"].insert_one({
+        "patient_ref": patient.id,
+        "doctor_id": doctor_id,
+        "sender": "patient",
+        "message_type": "voice",
+        "audio_data": Binary(audio_data),
+        "audio_mimetype": audio.mimetype or "audio/webm",
+        "has_audio": True,
+        "created_at": datetime.now(timezone.utc).replace(tzinfo=None),
+    })
+    return jsonify({"id": str(result.inserted_id), "status": "sent"})
+
+
+@app.route("/portal/care/messages/<message_id>/audio")
+def portal_care_audio(message_id):
+    patient, redirect_response = _portal_patient_or_redirect()
+    if redirect_response:
+        return redirect_response
+    if not ObjectId.is_valid(message_id):
+        abort(404)
+    message = get_database()["care_messages"].find_one({
+        "_id": ObjectId(message_id),
+        "patient_ref": patient.id,
+        "message_type": "voice",
+    })
+    if not message or not message.get("audio_data"):
+        abort(404)
+    from flask import Response
+    return Response(
+        bytes(message["audio_data"]),
+        mimetype=message.get("audio_mimetype", "audio/webm"),
+        headers={"Content-Disposition": "inline"},
+    )
+
+
+@app.route("/portal/care/calls", methods=["POST"])
+def start_care_call():
+    patient, redirect_response = _portal_patient_or_redirect()
+    if redirect_response:
+        return redirect_response
+    doctor_id = request.form.get("doctor_id", "")
+    if doctor_id not in DOCTOR_BY_ID:
+        abort(400, description="Choose a valid doctor.")
+    result = get_database()["care_calls"].insert_one({
+        "patient_ref": patient.id,
+        "doctor_id": doctor_id,
+        "status": "ringing",
+        "offer": None,
+        "answer": None,
+        "patient_candidates": [],
+        "doctor_candidates": [],
+        "created_at": datetime.now(timezone.utc).replace(tzinfo=None),
+    })
+    return jsonify({"call_id": str(result.inserted_id)})
+
+
+@app.route("/portal/care/calls/<call_id>")
+def portal_care_call(call_id):
+    patient, redirect_response = _portal_patient_or_redirect()
+    if redirect_response:
+        return redirect_response
+    if not ObjectId.is_valid(call_id):
+        abort(404)
+    call = get_database()["care_calls"].find_one({
+        "_id": ObjectId(call_id),
+        "patient_ref": patient.id,
+    })
+    if not call:
+        abort(404)
+    return render_template(
+        "care_call.html",
+        role="patient",
+        call_id=call_id,
+        doctor=DOCTOR_BY_ID[call["doctor_id"]],
+        call=call,
+    )
+
+
+@app.route("/portal/care/calls/<call_id>/signal", methods=["GET", "POST"])
+def portal_care_call_signal(call_id):
+    patient, redirect_response = _portal_patient_or_redirect()
+    if redirect_response:
+        return redirect_response
+    if not ObjectId.is_valid(call_id):
+        abort(404)
+    collection = get_database()["care_calls"]
+    call = collection.find_one({"_id": ObjectId(call_id), "patient_ref": patient.id})
+    if not call:
+        abort(404)
+    if request.method == "GET":
+        return jsonify({
+            "status": call.get("status", "ringing"),
+            "answer": call.get("answer"),
+            "doctor_candidates": call.get("doctor_candidates", []),
+        })
+    signal_type = request.form.get("type", "")
+    payload = request.form.get("payload", "")
+    if signal_type == "offer" and payload:
+        collection.update_one({"_id": ObjectId(call_id)}, {"$set": {"offer": payload}})
+    elif signal_type == "candidate" and payload:
+        collection.update_one(
+            {"_id": ObjectId(call_id)},
+            {"$push": {"patient_candidates": payload}},
+        )
+    elif signal_type == "end":
+        collection.update_one({"_id": ObjectId(call_id)}, {"$set": {
+            "status": "ended",
+            "offer": None,
+            "answer": None,
+            "patient_candidates": [],
+            "doctor_candidates": [],
+        }})
+    else:
+        abort(400, description="Unsupported call signal.")
+    return jsonify({"status": "ok"})
+
+
+@app.route("/admin/care")
+def admin_care():
+    database = get_database()
+    consultations = list(database["care_consultations"].find(
+        {}
+    ).sort("created_at", -1).limit(100))
+    calls = list(database["care_calls"].find(
+        {}
+    ).sort("created_at", -1).limit(50))
+    messages = list(database["care_messages"].find(
+        {}
+    ).sort("created_at", -1).limit(100))
+    session = get_session()
+    try:
+        patients = session.query(Patient).all()
+    finally:
+        close_session(session)
+    patient_by_id = {patient.id: patient for patient in patients}
+    return render_template(
+        "admin_care.html",
+        doctors=DOCTORS,
+        consultations=consultations,
+        calls=calls,
+        messages=messages,
+        patient_by_id=patient_by_id,
+    )
+
+
+@app.route("/admin/care/messages", methods=["POST"])
+def admin_care_message():
+    patient_ref = request.form.get("patient_ref", type=int)
+    doctor_id = request.form.get("doctor_id", "")
+    body = request.form.get("body", "").strip()
+    if not patient_ref or doctor_id not in DOCTOR_BY_ID or not body or len(body) > 2000:
+        abort(400, description="Choose a patient and enter a message of 1 to 2,000 characters.")
+    get_database()["care_messages"].insert_one({
+        "patient_ref": patient_ref,
+        "doctor_id": doctor_id,
+        "sender": "doctor",
+        "body": body,
+        "message_type": "text",
+        "created_at": datetime.now(timezone.utc).replace(tzinfo=None),
+    })
+    flash("Message sent to the patient.", "success")
+    return redirect(url_for("admin_care"))
+
+
+@app.route("/admin/care/calls/<call_id>")
+def admin_care_call(call_id):
+    if not ObjectId.is_valid(call_id):
+        abort(404)
+    call = get_database()["care_calls"].find_one({"_id": ObjectId(call_id)})
+    if not call:
+        abort(404)
+    return render_template(
+        "care_call.html",
+        role="doctor",
+        call_id=call_id,
+        doctor=DOCTOR_BY_ID[call["doctor_id"]],
+        call=call,
+    )
+
+
+@app.route("/admin/care/calls/<call_id>/signal", methods=["GET", "POST"])
+def admin_care_call_signal(call_id):
+    if not ObjectId.is_valid(call_id):
+        abort(404)
+    collection = get_database()["care_calls"]
+    call = collection.find_one({"_id": ObjectId(call_id)})
+    if not call:
+        abort(404)
+    if request.method == "GET":
+        return jsonify({
+            "status": call.get("status", "ringing"),
+            "offer": call.get("offer"),
+            "patient_candidates": call.get("patient_candidates", []),
+        })
+    signal_type = request.form.get("type", "")
+    payload = request.form.get("payload", "")
+    if signal_type == "answer" and payload:
+        collection.update_one(
+            {"_id": ObjectId(call_id)},
+            {"$set": {"answer": payload, "status": "connected"}},
+        )
+    elif signal_type == "candidate" and payload:
+        collection.update_one(
+            {"_id": ObjectId(call_id)},
+            {"$push": {"doctor_candidates": payload}},
+        )
+    elif signal_type == "end":
+        collection.update_one({"_id": ObjectId(call_id)}, {"$set": {
+            "status": "ended",
+            "offer": None,
+            "answer": None,
+            "patient_candidates": [],
+            "doctor_candidates": [],
+        }})
+    else:
+        abort(400, description="Unsupported call signal.")
+    return jsonify({"status": "ok"})
 
 
 @app.route('/dashboard')
